@@ -57,7 +57,7 @@ describe('storage（quota 处理）', { skip: SKIP }, () => {
     installQuotaBrokenStorage();
     try {
       store.set('im_test', { a: 1, b: '中文' }); // 绝不能抛
-      assert.equal(store.get('im_test'), undefined); // localStorage.getItem 恒 null → 回退 fallback
+      assert.deepEqual(store.get('im_test'), { a: 1, b: '中文' });
       assert.ok(storeErrors >= 1, '确实验证过 setItem 抛错路径');
     } finally {
       restore();

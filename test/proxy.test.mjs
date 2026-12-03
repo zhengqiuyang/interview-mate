@@ -74,6 +74,28 @@ const CHAT_BODY = {
   messages: [{ role: 'user', content: 'hi' }],
 };
 
+test('定向模拟将目标岗位、阶段、岗位描述和简历带入模型请求及报告', async () => {
+  let prompt;
+  const upstream = await startMock((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      prompt = JSON.parse(body).messages[0].content;
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.end('data: [DONE]\n\n');
+    });
+  });
+  const response = await chatChat({
+    ...CHAT_BODY, baseURL: `http://127.0.0.1:${upstream.address().port}/v1`, mode: 'mock', forceReport: true,
+    mockConfig: {
+      applicationTarget: { company: '甲公司', position: '研究员', stage: '二面', jdText: '负责定性研究' },
+      resumeSummary: '实习项目访谈',
+    },
+  });
+  assert.equal(response.status, 200);
+  for (const item of ['甲公司', '研究员', '二面', '负责定性研究', '实习项目访谈', '复习卡片']) assert.ok(prompt.includes(item));
+});
+
 function chatChat(payload, targetBase = base) {
   return new Promise((resolve, reject) => {
     const req = http.request(targetBase + '/api/chat', {

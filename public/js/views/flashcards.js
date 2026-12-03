@@ -1,7 +1,7 @@
 /* 闪卡引擎：复习 / 组卷刷题 / 每日挑战 共用的全屏翻转卡片流程 */
 import { $, $$, esc, md, icon, toast, confetti } from '../core.js';
 import { S } from '../state.js';
-import { grade, markDailyDone } from '../srs.js';
+import { grade, gradeIntervalText, markDailyDone } from '../srs.js';
 import { awardXP } from '../gamify.js';
 
 /* ---------- Cloze 填空：遮住答案中的关键术语，主动回忆再翻面 ---------- */
@@ -107,9 +107,9 @@ export function startFlashcards(questions, opts = {}) {
         </div>
       </div>`;
     $('#fc-grades').innerHTML = `
-      <button class="btn fc-grade again" data-g="0" disabled>不会<small>10 分钟后再见</small></button>
-      <button class="btn fc-grade hard" data-g="1" disabled>模糊<small>明天继续</small></button>
-      <button class="btn fc-grade good" data-g="2" disabled>掌握<small>间隔拉长</small></button>`;
+      <button class="btn fc-grade again" data-g="0" disabled>不会<small>${gradeIntervalText(q.id, 0)}</small></button>
+      <button class="btn fc-grade hard" data-g="1" disabled>模糊<small>${gradeIntervalText(q.id, 1)}</small></button>
+      <button class="btn fc-grade good" data-g="2" disabled>掌握<small>${gradeIntervalText(q.id, 2)}</small></button>`;
     $('#fc-scene').onclick = flip;
     $$('.fc-grade').forEach((b) => { b.onclick = () => doGrade(Number(b.dataset.g)); });
 

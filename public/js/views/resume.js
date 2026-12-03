@@ -586,7 +586,7 @@ async function analyzeResume() {
       });
     }
     S.sessions = S.sessions.slice(0, 100);
-    localStorage.setItem('im_sessions', JSON.stringify(S.sessions));
+    persist('sessions');
     markActivity();
     awardXP(25, '完成简历诊断');
     toast('诊断完成，已存入「面试记录」', 'ok');

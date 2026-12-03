@@ -5,7 +5,8 @@ import { $, $$, esc, md, icon, toast, staggerIn, openModal, confirmModal, downlo
 import { S, persist, remergeBank } from '../state.js';
 import { streamChat, hasKey } from '../api.js';
 import { switchView } from '../router.js';
-import { catMastery, dueList, isMastered, streakDays, wrongList } from '../srs.js';
+import { catMastery, dueList, isMastered, masteryStats, streakDays, wrongList } from '../srs.js';
+import { daysTo, upcomingApplications } from '../calendar.js';
 import { render as renderBank } from './bank.js';
 import { render as renderDashboard } from './dashboard.js';
 
@@ -177,11 +178,10 @@ const TOOLS = {
   my_applications() {
     const apps = S.apps.slice(0, 15);
     if (!apps.length) return { 提示: '用户还没有投递记录' };
-    const today = new Date().toISOString().slice(0, 10);
     return {
       投递记录: apps.map((a) => `${a.company}·${a.position}：${a.status}${a.interviewDate ? `，面试 ${a.interviewDate}` : ''}`),
       统计: `共 ${apps.length} 条，Offer ${apps.filter((a) => a.status === 'offer').length} 条，进行中 ${apps.filter((a) => !['offer', 'rejected', 'paused'].includes(a.status)).length} 条`,
-      即将面试: apps.filter((a) => a.interviewDate && a.interviewDate >= today && a.status !== 'rejected').map((a) => `${a.company} ${a.interviewDate}`),
+      即将面试: upcomingApplications(S.apps).slice(0, 15).map((a) => `${a.company} ${a.interviewDate}`),
     };
   },
 };
@@ -190,15 +190,13 @@ export function collectStatsText(forTool = false) {
   const cats = catMastery();
   const mocks = S.sessions.filter((s) => s.kind === 'mock' && s.score != null);
   const avg = mocks.length ? Math.round(mocks.reduce((a, s) => a + s.score, 0) / mocks.length) : null;
-  const daysLeft = S.targetDate
-    ? Math.ceil((new Date(S.targetDate + 'T23:59:59') - new Date()) / 86400000)
-    : null;
+  const daysLeft = daysTo(S.targetDate);
   const data = {
     连续打卡天数: streakDays(),
     各分类掌握度: cats.map((c) => `${c.name}: ${c.mastered}/${c.total}（${c.pct}%）`),
     待复习题数: dueList().length,
     错题数: wrongList().length,
-    已学题目数: Object.keys(S.srs).length,
+    已学题目数: masteryStats().seen,
     模拟面试: mocks.length ? `共 ${mocks.length} 场均分 ${avg}，最近三场：${mocks.slice(0, 3).map((m) => `${m.score}分`).join('、')}` : '暂无',
     知识库条目: S.knowledge.length,
     目标面试日期: daysLeft != null ? `${S.targetDate}（${daysLeft >= 0 ? `还剩 ${daysLeft} 天` : '已过，请更新' }）` : '未设置',

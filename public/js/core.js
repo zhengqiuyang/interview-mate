@@ -1,13 +1,20 @@
 /* 核心工具：存储 / 转义 / Markdown / Toast / Modal / 主题 / 图标 / Canvas 图表 */
 
 /* ---------- 本地存储（带内存回退，便于 Node 环境导入自检） ---------- */
-const mem = {};
+import { readRaw, writeRaw } from './storage.js';
+let onStored = () => {};
+let mayStore = () => true;
+
+export function onStoreChange(listener, guard) {
+  onStored = listener;
+  mayStore = guard;
+}
 
 /* QuotaExceededError 处理：localStorage 写满不能静默丢数据——
  * 至少要告诉用户去导出备份（内存副本仍在，本次会话内数据不丢）。 */
 export function safeStorageSet(key, json) {
   try {
-    localStorage.setItem(key, json);
+    writeRaw(key, json);
     return true;
   } catch (e) {
     console.error('localStorage 写入失败（' + (e && e.name) + '）：', key);
@@ -21,17 +28,17 @@ export function safeStorageSet(key, json) {
 export const store = {
   get(key, fallback) {
     try {
-      if (typeof localStorage === 'undefined') return mem[key] ?? fallback;
-      const v = JSON.parse(localStorage.getItem(key));
+      const v = JSON.parse(readRaw(key));
       return v === null || v === undefined ? fallback : v;
     } catch (_) {
       return fallback;
     }
   },
   set(key, val) {
-    mem[key] = val;
-    if (typeof localStorage === 'undefined') return;
-    safeStorageSet(key, JSON.stringify(val));
+    if (!mayStore()) return false;
+    const ok = safeStorageSet(key, JSON.stringify(val));
+    onStored(key);
+    return ok;
   },
 };
 

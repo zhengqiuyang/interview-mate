@@ -1,7 +1,8 @@
 /* 面试记录：时间线 / 筛选 / 导出 / 打印 */
 import { $, $$, esc, md, icon, toast, openModal, downloadFile, printHtml, fmtDate, fmtTime, downloadShareCard, staggerIn } from '../core.js';
-import { S } from '../state.js';
+import { S, persist } from '../state.js';
 import { renderReport } from './resume.js';
+import { openPracticeReportActions } from '../application-practice.js';
 
 let filter = 'all';
 
@@ -39,7 +40,7 @@ function render() {
       <div class="h-kind">${s.kind === 'mock' ? icon('mic', 18) : icon('clipboard', 18)}</div>
       <div class="h-main">
         <div class="h-title">${esc(s.title)}</div>
-        <div class="h-sub">${fmtDate(s.date)}${s.elapsed ? ` · 时长 ${fmtTime(s.elapsed)}` : ''}</div>
+        <div class="h-sub">${fmtDate(s.date)}${s.elapsed ? ` · 时长 ${fmtTime(s.elapsed)}` : ''}${s.applicationTarget ? ` · ${esc(s.applicationTarget.company)} · ${esc(s.applicationTarget.position)}` : ''}</div>
       </div>
       ${s.score != null ? `<span class="h-score">${s.score}<small style="font-size:11px;color:var(--muted)">分</small></span>` : ''}
       <button class="btn small ghost h-view">查看</button>
@@ -54,7 +55,7 @@ function render() {
       const { confirmModal } = await import('../core.js');
       if (!(await confirmModal('确定删除这条记录？删除后不可恢复。'))) return;
       S.sessions = S.sessions.filter((x) => x.id !== s.id);
-      localStorage.setItem('im_sessions', JSON.stringify(S.sessions));
+      persist('sessions');
       render();
     };
     box.appendChild(el);
@@ -132,7 +133,7 @@ function renderVoiceReview(s) {
     }).join('')}`;
 }
 
-function viewSession(s) {
+export function viewSession(s) {
   const isMock = s.kind === 'mock';
   if (!isMock && s.reportJson) {
     // 结构化简历诊断报告
@@ -158,6 +159,7 @@ function viewSession(s) {
     </div>
     ${hasVoice ? '<div id="hv-voice-pane" class="hidden"></div>' : ''}`,
     { title: isMock ? '模拟面试报告' : 'JD 匹配分析', icon: isMock ? 'mic' : 'clipboard', width: 780 });
+  if (isMock) openPracticeReportActions(s, $('.result-tools', m.el), m.close);
   if (hasVoice) {
     $$('#hv-tabs button', m.el).forEach((b) => {
       b.onclick = () => {

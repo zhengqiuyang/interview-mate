@@ -27,7 +27,7 @@ node scripts/build-demo.mjs          # 修改 data/questions.json 后同步 publ
 node scripts/sync-version.mjs        # 修改 package.json 版本后同步 sw.js / index.html
 
 npm run lint                         # ESLint 9 静态检查（需先 npm ci --ignore-scripts）
-npm test                             # 运行 80 项 node:test 自动化测试
+npm test                             # 运行 node:test 自动化测试
 node scripts/build-demo.mjs --check
 node scripts/sync-version.mjs --check
 ```

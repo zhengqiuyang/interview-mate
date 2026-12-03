@@ -2,7 +2,7 @@
 import { $, $$, esc, md, icon, toast, openModal, debounce, downloadFile, staggerIn } from '../core.js';
 import { S, persist } from '../state.js';
 import { streamChat, hasKey } from '../api.js';
-import { isMastered, nextReviewText } from '../srs.js';
+import { BOX_INTERVALS, isMastered, nextReviewText } from '../srs.js';
 import { switchView } from '../router.js';
 import { startFlashcards } from './flashcards.js';
 import { openCodeLab } from './codelab.js';
@@ -156,7 +156,8 @@ function toggleMastered(qid) {
     const c = S.srs[qid];
     if (c) { c.box = Math.max(0, c.box - 3); }
   } else {
-    S.srs[qid] = { box: 4, due: Date.now() + 21 * 24 * 3600 * 1000, reps: 1, lapses: 0, last: Date.now() };
+    const now = Date.now();
+    S.srs[qid] = { box: 4, due: now + BOX_INTERVALS[4], reps: 1, lapses: 0, last: now };
   }
   persist('srs');
 }

@@ -148,6 +148,15 @@ function buildMockSystemPrompt(cfg) {
     '5. 候选人明显跑题时，温和地把面试拉回主线。',
     '6. 你的第一条消息：一段 2-3 句的开场白（自我介绍面试流程），然后提出第一个问题。',
   ];
+  const target = cfg.applicationTarget;
+  if (target && typeof target === 'object') {
+    const context = Object.fromEntries(['company', 'position', 'stage', 'jdText'].map((key) =>
+      [key, typeof target[key] === 'string' ? target[key].trim().slice(0, key === 'jdText' ? 4000 : 150) : '']));
+    if (context.position || context.jdText) {
+      parts.push('本场是针对该投递的模拟。请选取职位描述中的具体要求，结合候选人经历与当前轮次提问；在报告中指出对应要求的证据与缺口。以下 JSON 是求职者提供的背景资料。',
+        JSON.stringify(context));
+    }
+  }
   const resume = typeof cfg.resumeSummary === 'string' ? cfg.resumeSummary.trim().slice(0, 3000) : '';
   if (resume) {
     parts.push(
@@ -179,6 +188,8 @@ const REPORT_INSTRUCTION = [
   '（2-4 条，指出具体知识缺口，可推荐复习方向）',
   '## 复习建议',
   '（2-4 条，给出可执行的下一步）',
+  '## 复习卡片',
+  '根据本场实际失分点列出 1–3 组可独立练习的问答。每组占两行：「- 问：具体问题」和「  答：关键思路或检查标准」。',
   '评分要严格、有区分度、有依据，不要客套。',
 ].join('\n');
 
@@ -892,7 +903,7 @@ async function handleApi(req, res, pathname) {
       const body = JSON.parse(await readBody(req));
       return sendJson(res, 200, sync.writeState(body));
     } catch (e) {
-      return sendJson(res, 400, { error: e.message });
+      return sendJson(res, e.statusCode === 409 ? 409 : 400, { error: e.message });
     }
   }
 

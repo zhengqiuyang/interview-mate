@@ -263,7 +263,7 @@ function showShortcuts() {
 function toggleTheme() {
   const cur = document.documentElement.dataset.theme;
   S.theme = THEME_ORDER[(THEME_ORDER.indexOf(cur) + 1) % THEME_ORDER.length];
-  localStorage.setItem('im_theme', JSON.stringify(S.theme));
+  store.set('im_theme', S.theme);
   applyTheme(S.theme);
   $$('#theme-choice button').forEach((b) => b.classList.toggle('active', b.dataset.themeVal === S.theme));
   window.dispatchEvent(new CustomEvent('themechange'));

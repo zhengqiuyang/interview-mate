@@ -15,7 +15,7 @@ export const hasKey = () => Boolean(S.settings.apiKey) || S.serverKey || isLocal
  * 服务端透传 SSE 原文，这里解析出 delta.content；
  * 同时捕获 usage（精确）或按字符估算，写入用量统计。
  */
-export async function streamChat(payload, onDelta, signal) {
+export async function streamChat(payload, onDelta, signal, { requireComplete = false } = {}) {
   const cfg = S.settings;
   showProgress();
   let usage = null;        // 接口返回的精确 usage
@@ -44,24 +44,39 @@ export async function streamChat(payload, onDelta, signal) {
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buf = '';
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buf += decoder.decode(value, { stream: true });
-      const parts = buf.split('\n');
-      buf = parts.pop();
-      for (const lineRaw of parts) {
-        const line = lineRaw.trim();
-        if (!line.startsWith('data:')) continue;
-        const data = line.slice(5).trim();
-        if (data === '[DONE]') continue;
-        try {
-          const j = JSON.parse(data);
-          if (j.usage) usage = j.usage;
-          const delta = j.choices?.[0]?.delta?.content ?? j.choices?.[0]?.message?.content ?? '';
-          if (delta) { outText += delta; onDelta(delta); }
-        } catch (_) { /* 半包或非 JSON 行，忽略 */ }
+    let sawDone = false;
+    let finishReason = '';
+    function readLine(raw) {
+      const line = raw.trim();
+      if (!line.startsWith('data:')) return;
+      const data = line.slice(5).trim();
+      if (data === '[DONE]') { sawDone = true; return; }
+      let j;
+      try { j = JSON.parse(data); } catch (_) {
+        if (requireComplete) throw new Error('模型回复格式不完整，请重试');
+        return;
       }
+      if (j?.error) throw new Error(j.error.message || '模型返回错误');
+      if (j?.usage) usage = j.usage;
+      const choice = j?.choices?.[0];
+      if (choice?.finish_reason) finishReason = choice.finish_reason;
+      const delta = choice?.delta?.content ?? choice?.message?.content ?? '';
+      if (typeof delta === 'string' && delta) { outText += delta; onDelta(delta); }
+    }
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        buf += decoder.decode(value, { stream: !done });
+        const parts = buf.split('\n');
+        buf = parts.pop();
+        for (const line of parts) readLine(line);
+        if (done) { if (buf) readLine(buf); break; }
+      }
+    } catch (error) {
+      await reader.cancel().catch(() => {});
+      throw error;
+    } finally {
+      reader.releaseLock();
     }
 
     // 记录用量：优先精确，否则本地估算
@@ -72,6 +87,10 @@ export async function streamChat(payload, onDelta, signal) {
         recordTokens(payload.mode, cfg.model, estimateTokens(promptText), estimateTokens(outText), true);
       }
     } catch (_) { /* 统计失败不影响主流程 */ }
+    if (requireComplete) {
+      if (finishReason && finishReason !== 'stop') throw new Error('模型提前结束了生成');
+      if (!outText.trim() || (!sawDone && finishReason !== 'stop')) throw new Error('模型回复不完整，请重试');
+    }
   } finally {
     hideProgress();
   }

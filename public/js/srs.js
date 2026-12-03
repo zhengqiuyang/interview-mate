@@ -4,8 +4,9 @@
  * box 越高 → 距下次复习间隔越长：0:10min 1:1天 2:3天 3:7天 4:21天
  * 掌握定义：box >= 3
  */
-import { S } from './state.js';
-import { store, dateKey, seededRandom } from './core.js';
+import { S, persist } from './state.js';
+import { dateKey, seededRandom } from './core.js';
+import { daysTo } from './calendar.js';
 
 const DAY = 24 * 3600 * 1000;
 export const BOX_INTERVALS = [10 * 60 * 1000, DAY, 3 * DAY, 7 * DAY, 21 * DAY];
@@ -21,7 +22,7 @@ export function isMastered(qid) {
 
 export function nextReviewText(qid) {
   const c = S.srs[qid];
-  if (!c || c.reps === 0) return '';
+  if (!c) return '';
   const left = c.due - Date.now();
   if (left <= 0) return '待复习';
   const min = Math.round(left / 60000);
@@ -31,27 +32,53 @@ export function nextReviewText(qid) {
 }
 
 /* 评分：0=不会 1=模糊 2=掌握 */
+function nextBox(box, g) {
+  if (g === 0) return 0;
+  if (g === 1) return 1;
+  return Math.min(BOX_INTERVALS.length - 1, box + 1);
+}
+
+export function gradeIntervalText(qid, g) {
+  const ms = BOX_INTERVALS[nextBox(getCard(qid)?.box || 0, g)];
+  return ms < DAY ? `${ms / 60000} 分钟后复习` : `${ms / DAY} 天后复习`;
+}
+
 export function grade(qid, g) {
   const now = Date.now();
   const c = S.srs[qid] || { box: 0, due: 0, reps: 0, lapses: 0, last: 0 };
   c.reps += 1;
   c.last = now;
-  if (g === 0) { c.box = 0; c.lapses += 1; }
-  else if (g === 1) { c.box = Math.max(1, c.box); }
-  else { c.box = Math.min(4, c.box + 1); }
+  c.box = nextBox(c.box, g);
+  if (g === 0) c.lapses += 1;
   c.due = now + BOX_INTERVALS[c.box];
   S.srs[qid] = c;
-  store.set('im_srs', S.srs);
+  persist('srs');
   markActivity();
   return c;
 }
 
-export function dueList() {
-  const now = Date.now();
-  return Object.entries(S.srs)
-    .filter(([, c]) => c.box < 4 && c.due <= now)
-    .map(([qid]) => qid)
-    .filter((qid) => S.questions.find((q) => q.id === qid));
+function scheduledCards() {
+  const ids = new Set(S.questions.map((q) => q.id));
+  return Object.entries(S.srs).filter(([id, card]) => ids.has(id) && Number.isFinite(card?.due));
+}
+
+export function dueList(now = Date.now()) {
+  return scheduledCards().filter(([, c]) => c.due <= now).map(([id]) => id);
+}
+
+export function reviewForecast(now = new Date()) {
+  const buckets = new Array(7).fill(0);
+  let overdue = 0;
+  for (const [, card] of scheduledCards()) {
+    if (card.due <= now.getTime()) {
+      overdue += 1;
+      buckets[0] += 1;
+    } else {
+      const day = daysTo(dateKey(new Date(card.due)), now);
+      if (day !== null && day >= 0 && day < buckets.length) buckets[day] += 1;
+    }
+  }
+  return { buckets, overdue };
 }
 
 export function learningList() {
@@ -82,7 +109,7 @@ export function freshList(n, filterFn) {
 export function masteryStats() {
   const total = S.questions.length;
   const mastered = S.questions.filter((q) => isMastered(q.id)).length;
-  const seen = Object.keys(S.srs).filter((qid) => S.questions.find((q) => q.id === qid)).length;
+  const seen = S.questions.filter((q) => S.srs[q.id]?.reps > 0).length;
   return { total, mastered, seen, pct: total ? Math.round((mastered / total) * 100) : 0 };
 }
 
@@ -98,7 +125,7 @@ export function catMastery() {
 export function markActivity(n = 1) {
   const k = dateKey();
   S.activity[k] = (S.activity[k] || 0) + n;
-  store.set('im_activity', S.activity);
+  persist('activity');
 }
 
 export function streakDays() {
@@ -138,5 +165,5 @@ export function isDailyDone() {
 
 export function markDailyDone(qid) {
   S.daily[dateKey()] = qid;
-  store.set('im_daily', S.daily);
+  persist('daily');
 }

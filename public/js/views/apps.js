@@ -3,6 +3,9 @@ import { $, $$, esc, icon, toast, openModal, confirmModal } from '../core.js';
 import { S, persist } from '../state.js';
 import { switchView } from '../router.js';
 import { awardXP } from '../gamify.js';
+import { daysTo, upcomingApplications } from '../calendar.js';
+import { importRadarJob, setPracticeTarget } from '../application-practice.js';
+import { viewSession } from './history.js';
 
 const STATUSES = [
   { key: 'applied', name: '已投递', icon: '📨' },
@@ -40,10 +43,22 @@ export function onShow() { render(); }
 
 /* ---------- 渲染 ---------- */
 
-function daysTo(dateStr) {
-  if (!dateStr) return null;
-  const d = Math.ceil((new Date(dateStr + 'T23:59:59') - new Date()) / 86400000);
-  return d;
+function practiceFor(app) {
+  setPracticeTarget(app, stName(app.status));
+  switchView('mock');
+}
+
+export function showApplication(id) {
+  const app = S.apps.find((a) => a.id === id);
+  switchView('apps');
+  if (app) openEditor(app);
+}
+
+export function recordRadarApplication(job, resumeId) {
+  const { app, added } = importRadarJob(S.apps, job, resumeId);
+  persist('apps');
+  showApplication(app.id);
+  toast(added ? '已记录投递，可在此准备面试' : '已打开这条投递记录', 'ok');
 }
 
 function render() {
@@ -52,17 +67,16 @@ function render() {
   const offers = apps.filter((a) => a.status === 'offer');
   const screened = apps.filter((a) => a.status !== 'applied');
   // 即将面试横幅
-  const upcoming = apps
-    .filter((a) => a.interviewDate && daysTo(a.interviewDate) !== null && daysTo(a.interviewDate) >= 0 && a.status !== 'rejected')
-    .sort((a, b) => a.interviewDate.localeCompare(b.interviewDate));
+  const upcoming = upcomingApplications(apps);
   $('#ap-banner').innerHTML = upcoming.length ? `
     <div class="banner warn" style="margin-bottom:14px">
       ⏰ 即将面试：${upcoming.slice(0, 3).map((a) =>
-        `<b>${esc(a.company)}</b>（${daysTo(a.interviewDate) === 0 ? '今天！' : daysTo(a.interviewDate) + ' 天后'}）`).join('、')}
+        `<button class="btn small" data-practice="${esc(a.id)}">${esc(a.company)} · ${esc(a.position)}（${daysTo(a.interviewDate) === 0 ? '今天' : daysTo(a.interviewDate) + ' 天后'}）模拟面试</button>`).join(' ')}
       ${upcoming.length > 3 ? ` 等 ${upcoming.length} 场` : ''}
-      <button class="btn small" id="ap-practice">先来一场模拟面试</button>
     </div>` : '';
-  $('#ap-practice')?.addEventListener('click', () => { switchView('mock'); toast('建议选「项目深挖面」，面试官会围绕你的经历追问', 'ok'); });
+  $$('[data-practice]', $('#ap-banner')).forEach((button) => {
+    button.onclick = () => practiceFor(apps.find((a) => a.id === button.dataset.practice));
+  });
 
   $('#ap-tiles').innerHTML = `
     <div class="tile"><div class="tile-ico">${icon('send', 20)}</div>
@@ -94,7 +108,7 @@ function render() {
         <div class="kb-head">${st.icon} ${st.name} <b>${cards.length}</b></div>
         ${cards.map((a) => `
         <div class="kb-card" data-id="${esc(a.id)}">
-          <div class="kb-company">${esc(a.company)} ${a.interviewDate && daysTo(a.interviewDate) >= 0 && a.status !== 'rejected' ? '<span class="badge warn">⏰' + (daysTo(a.interviewDate) === 0 ? '今天' : daysTo(a.interviewDate) + '天') + '</span>' : ''}</div>
+          <div class="kb-company">${esc(a.company)} ${upcoming.includes(a) ? '<span class="badge warn">⏰' + (daysTo(a.interviewDate) === 0 ? '今天' : daysTo(a.interviewDate) + '天') + '</span>' : ''}</div>
           <div class="kb-pos">${esc(a.position)}</div>
           <div class="kb-meta"><span class="badge">${esc(a.channel)}</span>${a.salary ? `<span class="muted" style="font-size:11.5px">${esc(a.salary)}</span>` : ''}</div>
           <div class="kb-foot">
@@ -186,6 +200,7 @@ function openEditor(a = null) {
           ${S.resumes.map((r) => `<option value="${esc(r.id)}" ${a && a.resumeId === r.id ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}
         </select></label>
       <label class="field"><span>JD 链接（可选）</span><input id="ae-url" class="input" value="${a ? esc(a.jdUrl || '') : ''}" placeholder="https://…"></label>
+      <label class="field" style="grid-column:1/-1"><span>岗位描述（用于定向面试）</span><textarea id="ae-jd" rows="3" placeholder="粘贴岗位职责或任职要求">${esc(a?.jdText || '')}</textarea></label>
       <label class="field" style="grid-column:1/-1"><span>备注</span><textarea id="ae-note" rows="3" placeholder="HR 联系方式、面试官风格、谈到哪一步…">${a ? esc(a.note || '') : ''}</textarea></label>
     </div>
     ${a && a.history?.length > 1 ? `
@@ -196,11 +211,26 @@ function openEditor(a = null) {
         <span>${STATUSES.find((s) => s.key === h.status)?.icon || ''} ${stName(h.status)}${h.note ? ' · ' + esc(h.note) : ''}</span>
       </div>`).join('')}` : ''}
     <div class="actions" style="justify-content:flex-end">
+      ${a ? '<button class="btn ghost" id="ae-practice">为这个岗位模拟面试</button>' : ''}
       <button class="btn primary" id="ae-ok">${icon('check', 14)}${isNew ? '创建投递' : '保存'}</button>
     </div>`,
     { title: isNew ? '新建投递' : `${a.company} · ${a.position}`, icon: 'send', width: 720 });
 
-  $('#ae-ok', m.el).onclick = () => {
+  const reports = a ? S.sessions.filter((s) => s.applicationId === a.id && s.kind === 'mock') : [];
+  if (reports.length) {
+    const section = document.createElement('section');
+    section.innerHTML = '<h4>本岗位的面试报告</h4>';
+    for (const session of reports) {
+      const button = document.createElement('button');
+      button.className = 'btn small ghost';
+      button.textContent = `${new Date(session.date).toLocaleDateString('zh-CN')} · ${session.title}${session.score == null ? '' : ' · ' + session.score + '分'}`;
+      button.onclick = () => viewSession(session);
+      section.appendChild(button);
+    }
+    $('.modal-body', m.el).appendChild(section);
+  }
+
+  function save(practice = false) {
     const company = $('#ae-company', m.el).value.trim();
     const position = $('#ae-position', m.el).value.trim();
     if (!company || !position) { toast('公司和岗位必填', 'err'); return; }
@@ -212,6 +242,7 @@ function openEditor(a = null) {
       interviewDate: $('#ae-idate', m.el).value || '',
       resumeId: $('#ae-resume', m.el).value || null,
       jdUrl: $('#ae-url', m.el).value.trim(),
+      jdText: $('#ae-jd', m.el).value.trim(),
       note: $('#ae-note', m.el).value.trim(),
     };
     if (isNew) {
@@ -226,8 +257,11 @@ function openEditor(a = null) {
     persist('apps');
     m.close();
     render();
-    toast(isNew ? '投递已记录，祝顺利！' : '已保存', 'ok');
-  };
+    if (practice) practiceFor(a);
+    else toast(isNew ? '投递已记录，祝顺利！' : '已保存', 'ok');
+  }
+  $('#ae-ok', m.el).onclick = () => save();
+  if (a) $('#ae-practice', m.el).onclick = () => save(true);
 }
 
 /* ---------- 从岗位雷达导入 ---------- */
@@ -236,7 +270,8 @@ function openImportFromRadar() {
   const m = openModal('<div class="skeleton-lines"><i></i><i></i><i></i></div>', { title: '从岗位雷达导入', icon: 'radar', width: 720 });
   (async () => {
     try {
-      const res = await fetch('/api/jobs?limit=40');
+      const res = await fetch('/api/jobs?limit=200');
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const j = await res.json();
       const jobs = j.jobs || [];
       if (!jobs.length) {
@@ -245,7 +280,7 @@ function openImportFromRadar() {
       }
       $('.modal-body', m.el).innerHTML = `
         <p class="hint">勾选要记入投递的岗位（可多选）：</p>
-        ${jobs.slice(0, 20).map((x, i) => `
+        ${jobs.map((x, i) => `
         <label class="tok-row" style="grid-template-columns:auto 1fr auto;cursor:pointer">
           <input type="checkbox" data-ji="${i}">
           <span><b>${esc(x.company || '未知公司')}</b> · ${esc(x.title.slice(0, 40))}</span>
@@ -259,21 +294,12 @@ function openImportFromRadar() {
         $$('[data-ji]', m.el).forEach((cb) => {
           if (!cb.checked) return;
           const x = jobs[Number(cb.dataset.ji)];
-          S.apps.unshift({
-            id: 'app-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
-            company: x.company || '未知公司',
-            position: x.title.slice(0, 40),
-            channel: '其他', salary: x.salary || '',
-            date: Date.now(), interviewDate: '', resumeId: null,
-            jdUrl: x.url || '', note: '来自岗位雷达导入',
-            status: 'applied', history: [{ status: 'applied', date: Date.now(), note: '雷达导入' }],
-          });
-          n += 1;
+          if (importRadarJob(S.apps, x).added) n += 1;
         });
         persist('apps');
         m.close();
         render();
-        toast(n ? `已导入 ${n} 条投递记录` : '没有勾选任何岗位', n ? 'ok' : 'err');
+        toast(n ? `已导入 ${n} 条投递记录` : '没有新增投递记录', n ? 'ok' : '');
       };
     } catch (e) {
       $('.modal-body', m.el).innerHTML = `<p style="color:var(--danger)">岗位库读取失败：${esc(e.message)}</p>`;

@@ -1,10 +1,11 @@
 /* 模拟面试：AI 面试官逐题追问 + 评估报告 + 语音 */
-import { $, $$, esc, md, icon, toast, downloadFile, printHtml, fmtTime, confetti, animateRing, downloadShareCard } from '../core.js';
+import { $, $$, esc, md, icon, toast, downloadFile, printHtml, fmtTime, confetti, animateRing, downloadShareCard, confirmModal } from '../core.js';
 import { S, persist } from '../state.js';
 import { streamChat, hasKey } from '../api.js';
 import { switchView } from '../router.js';
 import { markActivity } from '../srs.js';
 import { awardXP } from '../gamify.js';
+import { getPracticeTarget, setPracticeTarget, editPracticeTarget, updatePracticeResume, openPracticeReportActions } from '../application-practice.js';
 
 const ROLE_NAMES = {
   fe: '前端工程师', java: '后端（Java）', go: '后端（Go）', cpp: 'C++ 研发工程师',
@@ -18,6 +19,7 @@ const TYPE_NAMES = {
 const LEVEL_NAMES = { intern: '实习/校招', junior: '初级', senior: '中高级' };
 
 let mock = null; // 进行中的面试会话
+let displayedTarget;
 
 /* ---------- 四轮闯关（面试故事线） ---------- */
 const CAMPAIGN_ROUNDS = [
@@ -31,7 +33,7 @@ function renderRoundChips() {
   const box = $('#chat-rounds');
   const c = S.campaign;
   if (!box) return;
-  if (!c || !c.active) { box.innerHTML = ''; return; }
+  if (!c?.active || mock?.roundIndex == null) { box.innerHTML = ''; return; }
   box.innerHTML = c.rounds.map((r, i) => {
     const cls = r.status === 'done' ? 'ok' : i === c.idx && mock ? 'warn' : '';
     const ico = r.status === 'done' ? '✓' : i === c.idx && mock ? '●' : String(i + 1);
@@ -46,11 +48,16 @@ export function init() {
   $('#btn-send').addEventListener('click', sendAnswer);
   $('#btn-stop').addEventListener('click', () => mock?._ctrl?.abort());
   $('#btn-end-mock').addEventListener('click', () => {
-    if (!mock || mock.ended) return;
+    if (!mock || mock.ended || (mock.busy && mock.phase === 'report')) return;
     if (mock.busy) mock._ctrl?.abort();
-    requestMock('我想结束面试，请给出评估报告。', { forceReport: true });
+    requestMock('report');
   });
-  $('#btn-restart-mock').addEventListener('click', resetMock);
+  $('#btn-restart-mock').addEventListener('click', discardMock);
+  $('#mock-discard-draft').addEventListener('click', discardMock);
+  $('#mock-resume-draft').addEventListener('click', resumeMock);
+  $('#mock-clear-target').addEventListener('click', () => { setPracticeTarget(null); onShow(); });
+  $('#mock-edit-target').addEventListener('click', () => editPracticeTarget(onShow));
+  $('#mock-resume').addEventListener('change', (event) => updatePracticeResume(event.target.value));
   $('#btn-speak').addEventListener('click', toggleSpeak);
   $('#btn-mic').addEventListener('click', toggleMic);
   $('#btn-voice').addEventListener('click', toggleVoiceLoop);
@@ -68,24 +75,51 @@ export function init() {
 
   const chatInput = $('#chat-input');
   chatInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendAnswer(); }
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendAnswer(); }
   });
-  chatInput.addEventListener('input', () => autoGrow(chatInput));
+  chatInput.addEventListener('input', () => { autoGrow(chatInput); saveInput(); });
+  window.addEventListener('pagehide', saveDraft);
 }
 
 export function onShow() {
   $('#mock-nokey').classList.toggle('hidden', hasKey());
-  refreshResumeSelect();
+  const target = getPracticeTarget();
+  const campaignInProgress = S.campaign?.active && S.campaign.idx < S.campaign.rounds.length;
+  if (target !== displayedTarget && target && mock?.ended && !mock._needsSave && !campaignInProgress) {
+    resetMock();
+    return;
+  }
+  refreshResumeSelect(target);
+  $('#mock-target-banner').classList.toggle('hidden', !target);
+  $('#mock-application-target').textContent = target ? [target.company, target.position, target.stage].filter(Boolean).join(' · ') : '';
+  if (target !== displayedTarget && mock && target && mock.cfg.applicationTarget?.applicationId !== target.applicationId) {
+    toast('当前仍显示上一场面试，结束或放弃后即可开始所选岗位的面试。');
+  }
+  displayedTarget = target;
+  showRecovery();
 }
 
-function refreshResumeSelect() {
+function showRecovery() {
+  const hasDraft = !mock && Boolean(S.mockDraft || S.campaign?.active);
+  $('#mock-recovery').classList.toggle('hidden', !hasDraft);
+  $('#btn-start-mock').disabled = hasDraft;
+  if (!hasDraft) return;
+  const draft = S.mockDraft;
+  $('#mock-recovery-title').textContent = draft
+    ? `上次面试已保存 · ${ROLE_NAMES[draft.cfg?.role] || '模拟面试'} · 已答 ${draft.answers} 题`
+    : `四轮闯关已保存 · 已完成 ${S.campaign.idx}/${S.campaign.rounds.length} 轮`;
+}
+
+function refreshResumeSelect(target) {
   const sel = $('#mock-resume');
   if (!sel) return;
-  const cur = sel.value;
+  const current = sel.value;
+  const initial = !sel.options.length || displayedTarget === undefined;
   sel.innerHTML = '<option value="">不关联简历</option>' +
     S.resumes.map((r) => `<option value="${esc(r.id)}">${esc(r.name)}</option>`).join('');
-  if (cur && [...sel.options].some((o) => o.value === cur)) sel.value = cur;
-  else if (S.resumes.length) sel.value = S.resumes[0].id;
+  const desired = target !== displayedTarget && target ? target.resumeId
+    : initial && !target ? S.resumes[0]?.id : current;
+  sel.value = S.resumes.some((r) => r.id === desired) ? desired : '';
 }
 
 function autoGrow(ta) {
@@ -127,23 +161,29 @@ let voiceSilence = null;
 
 /* 录音复盘：与语音识别并行录下口述回答，面后可回放 + 口语分析 */
 let voiceRecorder = null;
-let voiceChunks = [];
-let voiceStartTs = 0;
-let voiceStream = null;
 
 async function startVoiceRecording() {
   if (voiceRecorder) return;
+  const round = mock;
+  const messageIndex = round.messages.length;
   try {
-    voiceStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    voiceChunks = [];
-    voiceRecorder = new MediaRecorder(voiceStream);
-    voiceRecorder.ondataavailable = (e) => { if (e.data && e.data.size) voiceChunks.push(e.data); };
-    voiceRecorder.onstop = async () => {
+    const voiceStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    if (!voiceOn || mock !== round || round.phase !== 'answer' || voiceRecorder) {
+      voiceStream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    const voiceChunks = [];
+    const voiceStartTs = Date.now();
+    const recorder = new MediaRecorder(voiceStream);
+    voiceRecorder = recorder;
+    recorder.ondataavailable = (e) => { if (e.data && e.data.size) voiceChunks.push(e.data); };
+    recorder.onstop = async () => {
       const dur = Math.round((Date.now() - voiceStartTs) / 1000);
       try { voiceStream.getTracks().forEach((t) => t.stop()); } catch (_) { /* noop */ }
-      const blob = new Blob(voiceChunks, { type: voiceRecorder.mimeType || 'audio/webm' });
-      voiceRecorder = null;
-      if (blob.size < 2000) return; // 太短不上传
+      const blob = new Blob(voiceChunks, { type: recorder.mimeType || 'audio/webm' });
+      if (voiceRecorder === recorder) voiceRecorder = null;
+      const answer = round.messages[messageIndex];
+      if (blob.size < 2000 || answer?.role !== 'user') return;
       try {
         const up = await fetch('/api/files/upload', {
           method: 'POST',
@@ -151,17 +191,15 @@ async function startVoiceRecording() {
           body: blob,
         });
         const j = await up.json();
-        if (up.ok && j.url && mock) {
-          const lastUser = [...mock.messages].reverse().find((m) => m.role === 'user');
-          if (lastUser) {
-            lastUser.audio = { url: j.url, dur };
-            toast(`本段回答已录音（${dur}s），面后可在「面试记录」复盘`, 'ok');
-          }
+        if (up.ok && j.url) {
+          answer.audio = { url: j.url, dur };
+          if (S.sessions.some((s) => s.id === round.id)) persist('sessions');
+          else if (mock === round) saveDraft();
+          toast(`本段回答已录音（${dur}s），面后可在「面试记录」复盘`, 'ok');
         }
       } catch (_) { /* 上传失败不影响面试 */ }
     };
-    voiceStartTs = Date.now();
-    voiceRecorder.start();
+    recorder.start();
   } catch (_) {
     voiceRecorder = null; // 无麦克风或拒绝授权：静默跳过录音
   }
@@ -224,6 +262,7 @@ function startVoiceListen() {
       else interim += e.results[i][0].transcript;
     }
     ta.value = (base + interim).trim();
+    saveInput();
     clearTimeout(voiceSilence);
     // 停顿 1.6s 视为回答完毕
     voiceSilence = setTimeout(() => {
@@ -259,6 +298,7 @@ function toggleMic() {
       else interim += e.results[i][0].transcript;
     }
     $('#chat-input').value = (finalText + interim).trim();
+    saveInput();
     autoGrow($('#chat-input'));
   };
   recog.onend = () => { recog = null; btn.classList.remove('recording', 'on'); };
@@ -273,6 +313,7 @@ function toggleMic() {
 
 /* ---------- 面试流程 ---------- */
 function startMock() {
+  if (mock || S.mockDraft || S.campaign?.active) return;
   if (!hasKey()) {
     toast('请先在「设置」中配置 API Key', 'err');
     switchView('settings');
@@ -285,55 +326,125 @@ function startMock() {
   const profileContext = useProfile && S.profile?.cards?.length
     ? S.profile.cards.slice(0, 12).map((c) => `[${c.type}] ${c.content}`).join('\n')
     : '';
-  let cfg = {
+  const cfg = {
     role: $('#mock-role').value,
     type: $('#mock-type').value,
     level: $('#mock-level').value,
     lang: $('#mock-lang').value,
     count: Number($('#mock-count').value),
+    resumeId: resume?.id || null,
     resumeSummary: resume?.content ? resume.content.slice(0, 2600) : '',
     resumeName: resume?.name || '',
     profileContext,
+    applicationTarget: getPracticeTarget(),
   };
   if (campaignMode) {
     S.campaign = {
-      active: true, idx: 0,
+      id: newId(), active: true, idx: 0,
       rounds: CAMPAIGN_ROUNDS.map((r) => ({ ...r, status: 'pending', score: null })),
-      role: cfg.role, lang: cfg.lang,
-      resumeSummary: cfg.resumeSummary,
-      resumeName: cfg.resumeName,
-      profileContext: cfg.profileContext,
+      cfg,
     };
     persist('campaign');
-    const r0 = S.campaign.rounds[0];
-    cfg = { ...cfg, type: r0.type, level: r0.level, count: r0.count };
+    startCampaignRound();
+    return;
   }
-  mock = {
-    cfg, messages: [], answers: 0,
-    startedAt: Date.now(), elapsed: 0,
-    busy: false, ended: false, report: null, speakOn: $('#btn-speak').classList.contains('on'),
-  };
+  beginRound(cfg);
+}
 
+function newId() {
+  return 'mock-' + (globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`);
+}
+
+function beginRound(cfg, roundIndex = null) {
+  mountMock({
+    id: newId(), cfg, messages: [], answers: 0, input: '', elapsed: 0, phase: 'question',
+    campaignId: roundIndex == null ? null : S.campaign.id, roundIndex,
+  });
+  requestMock('question');
+}
+
+function startCampaignRound() {
+  const c = S.campaign;
+  const r = c.rounds[c.idx];
+  // 旧版闯关存档将岗位、语言和简历直接存于顶层。
+  const { role, lang, resumeName, resumeSummary, profileContext } = c;
+  const base = c.cfg || { role, lang, resumeName, resumeSummary, profileContext };
+  if (!c.id) { c.id = newId(); c.cfg = base; persist('campaign'); }
+  releaseMock();
+  beginRound({ ...base, type: r.type, level: r.level, count: r.count }, c.idx);
+}
+
+function mountMock(draft) {
+  mock = { ...draft, busy: false, ended: draft.phase === 'complete' };
+  $('#mock-recovery').classList.add('hidden');
   $('#mock-setup').classList.add('hidden');
   $('#mock-chat').classList.remove('hidden');
   $('#chat-messages').innerHTML = '';
-  $('#chat-target').textContent = cfg.count;
+  const cfg = mock.cfg;
+  const round = mock.roundIndex == null ? null : S.campaign?.rounds[mock.roundIndex];
+  $('#chat-target').textContent = String(cfg.count);
   const ctxTag = cfg.resumeName ? ` · 简历：${cfg.resumeName}` : '';
-  $('#chat-config-label').textContent = (campaignMode
-    ? `闯关模式 · ${ROLE_NAMES[cfg.role] || cfg.role} · ${S.campaign.rounds[0].label}`
-    : `${ROLE_NAMES[cfg.role] || cfg.role} · ${TYPE_NAMES[cfg.type] || cfg.type} · ${LEVEL_NAMES[cfg.level] || cfg.level}`) + ctxTag;
+  const targetTag = cfg.applicationTarget ? ' · ' + [cfg.applicationTarget.company, cfg.applicationTarget.position].filter(Boolean).join(' · ') : '';
+  $('#chat-config-label').textContent = (round
+    ? `闯关模式 · ${ROLE_NAMES[cfg.role] || cfg.role} · ${round.label}`
+    : `${ROLE_NAMES[cfg.role] || cfg.role} · ${TYPE_NAMES[cfg.type] || cfg.type} · ${LEVEL_NAMES[cfg.level] || cfg.level}`) + ctxTag + targetTag;
+  $('#chat-input').value = mock.input || '';
+  autoGrow($('#chat-input'));
+  for (const msg of mock.messages) addBubble(msg.role, msg.content);
   renderRoundChips();
-
-  clearInterval(mock._timer);
-  mock._timer = setInterval(() => {
-    if (!mock) return;
-    mock.elapsed = Math.floor((Date.now() - mock.startedAt) / 1000);
+  updateQNum();
+  setBusy(false);
+  const startedAt = Date.now() - mock.elapsed * 1000;
+  $('#chat-timer').textContent = fmtTime(mock.elapsed);
+  if (!mock.ended) mock._timer = setInterval(() => {
+    mock.elapsed = Math.floor((Date.now() - startedAt) / 1000);
     $('#chat-timer').textContent = fmtTime(mock.elapsed);
   }, 1000);
-  $('#chat-timer').textContent = '00:00';
-  $('#chat-messages').innerHTML = '<div class="skeleton-lines"><i></i><i></i><i></i></div>';
+}
 
-  requestMock(null);
+function saveDraft() {
+  if (!mock || mock.ended) return;
+  const { id, cfg, messages, answers, elapsed, input, phase, campaignId, roundIndex } = mock;
+  S.mockDraft = { id, cfg, messages, answers, elapsed, input, phase, campaignId, roundIndex };
+  persist('mockDraft');
+}
+
+function saveInput() {
+  if (mock?.phase !== 'answer') return;
+  mock.input = $('#chat-input').value;
+  saveDraft();
+}
+
+function resumeMock() {
+  if (mock) return;
+  const d = S.mockDraft;
+  const c = S.campaign;
+  const previous = c?.rounds[c.idx - 1];
+  const savedId = d?.id || previous?.sessionId;
+  const session = savedId && S.sessions.find((s) => s.id === savedId);
+  if (session && (d || previous)) {
+    const cfg = d?.cfg || { ...c.cfg, type: previous.type, level: previous.level, count: previous.count };
+    const messages = session.messages || [];
+    mountMock({
+      id: session.id, cfg, messages, input: '', answers: messages.filter((m) => m.role === 'user').length,
+      elapsed: session.elapsed || 0, phase: 'complete',
+      roundIndex: d ? d.roundIndex : c.idx - 1, campaignId: d ? d.campaignId : c.id,
+    });
+    advanceCampaign(mock, session);
+    if (d) { S.mockDraft = null; persist('mockDraft'); }
+    renderMockReport(mock, session);
+  } else if (d) {
+    mountMock(d);
+    if (d.phase !== 'answer') toast('已恢复问答，点击重试可继续生成。');
+  } else if (c?.active && c.idx < c.rounds.length) {
+    startCampaignRound();
+  } else if (c?.active) {
+    $('#mock-recovery').classList.add('hidden');
+    $('#mock-setup').classList.add('hidden');
+    $('#mock-chat').classList.remove('hidden');
+    $('#chat-messages').innerHTML = '';
+    renderCampaignVerdict();
+  }
 }
 
 function addBubble(role, text = '') {
@@ -352,17 +463,27 @@ function addBubble(role, text = '') {
 }
 
 function setBusy(busy) {
-  if (mock) mock.busy = busy;
-  $('#btn-send').disabled = busy;
+  if (!mock) return;
+  mock.busy = busy;
+  const isAnswer = mock.phase === 'answer';
+  const send = $('#btn-send');
+  send.textContent = isAnswer || mock.ended ? '发送' : mock.phase === 'report' ? '重试报告' : '重试提问';
+  send.disabled = busy || mock.ended;
+  $('#chat-input').disabled = !isAnswer || busy;
+  $('#btn-mic').disabled = !isAnswer || busy;
+  $('#btn-end-mock').disabled = mock.ended || (busy && mock.phase === 'report');
   $('#btn-stop').classList.toggle('hidden', !busy);
 }
 
-async function requestMock(userText, opts = {}) {
-  if (!mock) return;
+async function requestMock(phase) {
+  if (!mock || mock.ended) return;
   const m = mock;
-  if (userText !== null) m.messages.push({ role: 'user', content: userText });
-
-  const forceReport = opts.forceReport || m.answers >= m.cfg.count;
+  m.phase = phase;
+  saveDraft();
+  const forceReport = phase === 'report';
+  if (forceReport) { stopVoiceListen(); if (recog) recog.stop(); }
+  const messages = [{ role: 'user', content: '请开始面试，提出第一道问题。' }, ...m.messages];
+  if (forceReport && messages.at(-1).role === 'assistant') messages.push({ role: 'user', content: '请结束面试并生成评估报告。' });
   const bubble = addBubble('ai');
   const ctrl = new AbortController();
   m._ctrl = ctrl;
@@ -370,32 +491,34 @@ async function requestMock(userText, opts = {}) {
   let full = '';
   try {
     await streamChat(
-      { mode: 'mock', mockConfig: m.cfg, forceReport, messages: m.messages },
+      { mode: 'mock', mockConfig: m.cfg, forceReport, messages },
       (delta) => {
+        if (mock !== m || m._ctrl !== ctrl) return;
         full += delta;
         bubble.innerHTML = md(full);
         $('#chat-messages').scrollTop = $('#chat-messages').scrollHeight;
       },
-      ctrl.signal
+      ctrl.signal, { requireComplete: true }
     );
+    if (mock !== m || m._ctrl !== ctrl || ctrl.signal.aborted) return;
     m.messages.push({ role: 'assistant', content: full });
     if (forceReport) finishMock(full);
     else {
-      // 语音整场模式：自动播报 → 聆听；或普通朗读开关
+      m.phase = 'answer';
+      saveDraft();
       if (voiceOn) speakText(full, () => startVoiceListen());
       else if ($('#btn-speak').classList.contains('on')) speakText(full);
     }
   } catch (e) {
-    if (e.name === 'AbortError') {
-      if (full) m.messages.push({ role: 'assistant', content: full });
-      bubble.innerHTML = md(full + '\n\n*（已停止生成）*');
-    } else {
-      bubble.innerHTML = `<p style="color:var(--danger)">出错了：${esc(e.message)}</p>`;
-    }
+    if (mock !== m || m._ctrl !== ctrl) return;
+    const why = e.name === 'AbortError' ? '已停止生成' : e.message;
+    bubble.innerHTML = md(full) + `<p role="status">${esc(why)}。已保留问答，可以重试。</p>`;
   } finally {
-    setBusy(false);
-    if (forceReport) m.ended = true;
-    updateQNum();
+    if (mock === m && m._ctrl === ctrl) {
+      m._ctrl = null;
+      setBusy(false);
+      updateQNum();
+    }
   }
 }
 
@@ -406,18 +529,21 @@ function updateQNum() {
 
 function sendAnswer() {
   if (!mock || mock.busy || mock.ended) return;
+  if (mock.phase !== 'answer') { requestMock(mock.phase); return; }
   const input = $('#chat-input');
   const text = input.value.trim();
   if (!text) return;
   input.value = '';
+  mock.input = '';
   autoGrow(input);
   if (recog) recog.stop();
   addBubble('user', text);
+  mock.messages.push({ role: 'user', content: text });
   mock.answers += 1;
   markActivity();
   awardXP(10);
   updateQNum();
-  requestMock(text);
+  requestMock(mock.answers >= mock.cfg.count ? 'report' : 'question');
 }
 
 /** 从报告 Markdown 中提取总分与分项评分 */
@@ -437,13 +563,49 @@ function parseReport(text) {
 
 function finishMock(reportMd) {
   const m = mock;
-  if (!m) return;
+  if (!m || m.ended) return;
   clearInterval(m._timer);
+  m.phase = 'complete';
   m.ended = true;
-  m.report = reportMd;
   if ('speechSynthesis' in window) speechSynthesis.cancel();
+  const { total } = parseReport(reportMd);
+  let session = S.sessions.find((s) => s.id === m.id);
+  if (!session) {
+    const target = m.cfg.applicationTarget;
+    session = {
+      id: m.id, kind: 'mock', date: Date.now(), title: `${ROLE_NAMES[m.cfg.role] || ''} · ${TYPE_NAMES[m.cfg.type] || ''}`,
+      score: total, reportMd, elapsed: m.elapsed, messages: m.messages,
+      applicationId: target?.applicationId || null,
+      applicationTarget: target ? { company: target.company, position: target.position, stage: target.stage, resumeId: m.cfg.resumeId } : null,
+    };
+    S.sessions = [session, ...S.sessions].slice(0, 100);
+  }
+  saveReport(m, session);
+  renderMockReport(m, session);
+}
 
-  const { total, dims, body, raw } = parseReport(reportMd);
+function saveReport(m, session) {
+  m._needsSave = !persist('sessions');
+  if (m._needsSave) return;
+  markActivity();
+  awardXP(30, '完成一场模拟面试');
+  if ((session.score ?? 0) >= 80) awardXP(20, '高分奖励');
+  advanceCampaign(m, session);
+  S.mockDraft = null;
+  persist('mockDraft');
+  toast('评估报告已生成，并存入「面试记录」', 'ok');
+}
+
+function advanceCampaign(m, session) {
+  const c = S.campaign;
+  if (!c?.active || m.campaignId !== c.id || m.roundIndex !== c.idx) return;
+  Object.assign(c.rounds[c.idx], { status: 'done', score: session.score, sessionId: session.id });
+  c.idx += 1;
+  persist('campaign');
+}
+
+function renderMockReport(m, session) {
+  const { total, dims, body, raw } = parseReport(session.reportMd);
   const card = document.createElement('div');
   card.className = 'report-card';
   card.innerHTML = `
@@ -505,93 +667,56 @@ function finishMock(reportMd) {
   $('#rp-export').onclick = () => downloadFile(`面试报告-${new Date().toISOString().slice(0, 10)}.md`, raw, 'text/markdown');
   $('#rp-print').onclick = () => printHtml('面试评估报告', `<h1>面试评估报告</h1>${md(raw)}`);
   $('#rp-again').onclick = resetMock;
+  openPracticeReportActions(session, $('.report-actions', card));
 
-  // 闯关模式：推进轮次
+  if (m._needsSave) {
+    const act = $('#rp-again');
+    act.textContent = '重试保存报告';
+    act.onclick = () => {
+      if (mock !== m || !m._needsSave) return;
+      saveReport(m, session);
+      if (!m._needsSave) { card.remove(); renderMockReport(m, session); }
+    };
+    return;
+  }
   const c = S.campaign;
-  if (c?.active && c.idx < c.rounds.length) {
-    const round = c.rounds[c.idx];
-    round.status = 'done';
-    round.score = total;
-    c.idx += 1;
+  if (c?.active && m.campaignId === c.id && m.roundIndex != null) {
     const hasNext = c.idx < c.rounds.length;
-    persist('campaign');
     renderRoundChips();
     const act = $('#rp-again');
     if (hasNext) {
       act.innerHTML = `${icon('play', 14)}进入下一轮：${esc(c.rounds[c.idx].label)}`;
-      act.onclick = () => {
-        resetMock();
-        const nr = S.campaign.rounds[S.campaign.idx];
-        const cfg2 = {
-          role: S.campaign.role, type: nr.type, level: nr.level,
-          lang: S.campaign.lang, count: nr.count,
-          resumeSummary: S.campaign.resumeSummary || '',
-          resumeName: S.campaign.resumeName || '',
-          profileContext: S.campaign.profileContext || '',
-        };
-        // 直接以该轮配置开始
-        mock = null;
-        startCampaignRound(cfg2, nr.label);
-      };
+      act.onclick = () => { if (mock === m) startCampaignRound(); };
     } else {
       act.innerHTML = `${icon('trophy', 14)}查看最终裁定`;
-      act.onclick = renderCampaignVerdict;
+      act.onclick = () => { act.disabled = true; renderCampaignVerdict(); };
     }
   }
-
-  S.sessions.unshift({
-    id: `mock-${Date.now()}`,
-    kind: 'mock',
-    date: Date.now(),
-    title: `${ROLE_NAMES[m.cfg.role] || ''} · ${TYPE_NAMES[m.cfg.type] || ''}`,
-    score: total,
-    reportMd: raw,
-    elapsed: m.elapsed,
-    messages: m.messages, // 含 audio 引用，供语音复盘
-  });
-  S.sessions = S.sessions.slice(0, 100);
-  localStorage.setItem('im_sessions', JSON.stringify(S.sessions));
-  markActivity();
-  awardXP(30, '完成一场模拟面试');
-  if ((total ?? 0) >= 80) awardXP(20, '高分奖励');
-  toast('评估报告已生成，并存入「面试记录」', 'ok');
 }
 
-function resetMock() {
+function releaseMock() {
   if (mock && mock.busy) mock._ctrl?.abort();
   clearInterval(mock?._timer);
   if ('speechSynthesis' in window) speechSynthesis.cancel();
+  if (recog) recog.stop();
   stopVoiceListen();
   voiceOn = false;
   $('#btn-voice')?.classList.remove('on');
   mock = null;
-  $('#mock-chat').classList.add('hidden');
-  $('#mock-setup').classList.remove('hidden');
 }
 
-/* 以指定轮次配置直接开始一轮闯关面试 */
-function startCampaignRound(cfg, roundLabel) {
-  mock = {
-    cfg, messages: [], answers: 0,
-    startedAt: Date.now(), elapsed: 0,
-    busy: false, ended: false, report: null, speakOn: false,
-  };
-  $('#mock-setup').classList.add('hidden');
-  $('#mock-chat').classList.remove('hidden');
-  $('#chat-messages').innerHTML = '';
-  $('#chat-target').textContent = cfg.count;
-  const ctxTag = cfg.resumeName ? ` · 简历：${cfg.resumeName}` : '';
-  $('#chat-config-label').textContent = `闯关模式 · ${ROLE_NAMES[cfg.role] || cfg.role} · ${roundLabel}${ctxTag}`;
-  renderRoundChips();
-  clearInterval(mock._timer);
-  mock._timer = setInterval(() => {
-    if (!mock) return;
-    mock.elapsed = Math.floor((Date.now() - mock.startedAt) / 1000);
-    $('#chat-timer').textContent = fmtTime(mock.elapsed);
-  }, 1000);
-  $('#chat-timer').textContent = '00:00';
-  $('#chat-messages').innerHTML = '<div class="skeleton-lines"><i></i><i></i><i></i></div>';
-  requestMock(null);
+async function discardMock() {
+  if ((S.mockDraft || S.campaign?.active) && !await confirmModal('放弃本次面试进度？已完成的面试记录会保留。')) return;
+  resetMock();
+}
+
+function resetMock() {
+  releaseMock();
+  if (S.mockDraft) { S.mockDraft = null; persist('mockDraft'); }
+  if (S.campaign) { S.campaign = null; persist('campaign'); }
+  $('#mock-chat').classList.add('hidden');
+  $('#mock-setup').classList.remove('hidden');
+  onShow();
 }
 
 /* 闯关终局：本地合成最终裁定 */
@@ -628,9 +753,5 @@ function renderCampaignVerdict() {
   animateRing($('.score-ring', card), avg);
   $('.score-ring span', card).innerHTML = `${avg}<small>/100</small>`;
   if (avg >= 75) confetti(2400);
-  $('#cv-done', card).onclick = () => {
-    S.campaign = null;
-    persist('campaign');
-    resetMock();
-  };
+  $('#cv-done', card).onclick = resetMock;
 }

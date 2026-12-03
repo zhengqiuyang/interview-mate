@@ -176,6 +176,14 @@ describe('server（Code Lab 回环限定与 Sync API）', () => {
       const getRes = await (await fetch(`${base}/api/sync/state`)).json();
       assert.equal(getRes.exists, true);
       assert.equal(getRes.data.im_srs, '{"demo":true}');
+      const stale = await fetch(`${base}/api/sync/state`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ baseRevision: 0, data: {} }),
+      });
+      assert.equal(stale.status, 409);
+      const unchanged = await (await fetch(`${base}/api/sync/state`)).json();
+      assert.equal(unchanged.revision, getRes.revision);
+      assert.deepEqual(unchanged.data, getRes.data);
     } finally {
       srv.stop();
     }

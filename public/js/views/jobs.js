@@ -2,7 +2,9 @@
 import { $, $$, esc, md, icon, toast, openModal, staggerIn } from '../core.js';
 import { S, persist } from '../state.js';
 import { streamChat, hasKey } from '../api.js';
+import { matchJob } from '../job-match.js';
 import { switchView } from '../router.js';
+import { recordRadarApplication } from './apps.js';
 
 let jobsCache = { jobs: [], newCount: 0, lastRun: null };
 
@@ -39,24 +41,10 @@ function refreshResumeSelect() {
   if ([...sel.options].some((o) => o.value === cur)) sel.value = cur;
 }
 
-const STOP = new Set(['the', 'and', 'for', 'with', 'you', 'our', 'are', 'will', 'from', 'that', 'this', 'have', 'your', 'who', 'all', 'any', 'not', '但', '的', '与', '和', '或']);
-
-function matchScore(job, resumeText) {
-  if (!resumeText) return null;
-  const resume = resumeText.toLowerCase();
-  const text = `${job.title} ${job.body || ''}`.toLowerCase();
-  // 提取岗位中的技术词（拉丁词 + 数字版本号）
-  const tokens = [...new Set((text.match(/[a-z][a-z+#.0-9]{1,14}/g) || [])
-    .filter((t) => t.length >= 2 && !STOP.has(t) && !/^\d+$/.test(t)))].slice(0, 40);
-  if (!tokens.length) return 0;
-  const hit = tokens.filter((t) => resume.includes(t));
-  return Math.round((hit.length / tokens.length) * 100);
-}
-
 function selectedResumeText() {
   const id = $('#jobs-resume')?.value;
   if (!id) return null;
-  return S.resumes.find((r) => r.id === id)?.content?.toLowerCase() || null;
+  return S.resumes.find((r) => r.id === id)?.content || '';
 }
 
 /* ---------- 数据加载与渲染 ---------- */
@@ -136,8 +124,8 @@ function renderList() {
       if (kw && !`${j.title} ${j.company} ${j.body || ''}`.toLowerCase().includes(kw)) return false;
       return true;
     })
-    .map((j) => ({ ...j, __match: matchScore(j, resumeText) }));
-  if (resumeText) list.sort((a, b) => (b.__match ?? -1) - (a.__match ?? -1));
+    .map((j) => ({ ...j, match: matchJob(j, resumeText) }));
+  if (resumeText) list.sort((a, b) => (b.match?.score ?? -1) - (a.match?.score ?? -1));
   const box = $('#jobs-list');
   box.innerHTML = '';
   if (!list.length) {
@@ -159,16 +147,20 @@ function renderList() {
         </div>
       </div>
       <div class="job-sub-line">
-        ${j.__match != null ? `<span class="badge ${j.__match >= 60 ? 'ok' : j.__match >= 35 ? 'warn' : ''}">匹配 ${j.__match}%</span>` : ''}
+        ${j.match ? `<span class="badge ${j.match.score >= 60 ? 'ok' : ''}">${j.match.score === null ? '匹配信息不足' : '技能匹配 ' + j.match.score + '%'}</span>` : ''}
         ${j.company ? `<span>${icon('building', 13)} ${esc(j.company)}</span>` : ''}
         ${j.location ? `<span>${icon('pin', 13)} ${esc(j.location)}</span>` : ''}
         ${j.salary ? `<span>${icon('coins', 13)} ${esc(j.salary)}</span>` : ''}
         ${j.publishedAt ? `<span>${icon('clock', 13)} ${new Date(j.publishedAt).toLocaleDateString('zh-CN')}</span>` : ''}
         ${(j.keywords || []).map((k) => `<span class="badge ok">✓ ${esc(k)}</span>`).join('')}
       </div>
+      ${j.match?.score != null ? `<details class="hint"><summary>查看匹配依据</summary>
+        <div>已命中：${j.match.matched.map(esc).join('、') || '无'}</div>
+        <div>待确认：${j.match.missing.map(esc).join('、') || '无'}</div></details>` : ''}
       <div class="job-body hidden md"></div>
       <div class="job-actions">
         <button class="btn small ghost j-toggle">${icon('chevron', 13)}详情</button>
+        <button class="btn small ghost j-apply">${S.apps.some((a) => a.jobKey === j.key) ? '查看投递' : '记为已投递'}</button>
         <button class="btn small primary j-ai">${icon('sparkles', 13)}AI 岗位情报</button>
       </div>`;
     $('.j-toggle', card).onclick = () => {
@@ -181,6 +173,7 @@ function renderList() {
       }
     };
     $('.j-ai', card).onclick = () => analyzeJd(j);
+    $('.j-apply', card).onclick = () => recordRadarApplication(j, $('#jobs-resume')?.value || null);
     box.appendChild(card);
   }
   staggerIn(box, '.job-card');

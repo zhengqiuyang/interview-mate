@@ -102,7 +102,8 @@ describe('demo（演示模式适配层）', { skip: SKIP }, () => {
       assert.ok(stateStub.apps.length >= 3);
       assert.ok(stateStub.resumes.length >= 1);
       assert.ok(stateStub.profile.cards.length >= 3);
-      assert.equal(map.get('im_demo_seeded'), '1');
+      assert.equal(map.get('im-demo:im_demo_seeded'), '1');
+      assert.equal(map.has('im_demo_seeded'), false);
       assert.equal(demo.seedDemoData(stateStub), false);
     } finally {
       delete globalThis.localStorage;
@@ -129,6 +130,19 @@ describe('demo（演示模式适配层）', { skip: SKIP }, () => {
     const text = await readSseText(res);
     assert.match(text, /总体评分[：:]*\s*\d{1,3}\s*\/\s*100/, '报告需含「总体评分：NN/100」');
     assert.match(text, /[-*]\s*技术深度[：:]\s*\d+\s*\/\s*10/, '报告需含分项评分');
+  });
+
+  test('定向演示模拟使用所选岗位，示例报告可加入复习', async () => {
+    const { reportReviewCards } = await import('../public/js/application-practice.js');
+    const target = { applicationId: 'app-2', company: '测试公司', position: '研究员', stage: '二面', jdText: '负责用户研究' };
+    const chat = (forceReport) => apiFetch('/api/chat', {
+      method: 'POST', body: JSON.stringify({ mode: 'mock', mockConfig: { applicationTarget: target }, messages: [], forceReport }),
+    });
+    const opening = await readSseText(await chat(false));
+    for (const text of ['测试公司', '研究员', '二面', '负责用户研究']) assert.ok(opening.includes(text));
+    const reportMd = await readSseText(await chat(true));
+    const cards = reportReviewCards({ id: 'session-demo', applicationId: target.applicationId, reportMd });
+    assert.ok(cards.length && cards.every((c) => c.applicationId === 'app-2' && c.q && c.a));
   });
 
   test('/api/chat（resume）→ 返回可解析的结构化 JSON', async () => {

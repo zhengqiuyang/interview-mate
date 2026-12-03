@@ -21,6 +21,8 @@ describe('srs（间隔重复引擎）', { skip: SKIP }, () => {
   let getCard;
   let isMastered;
   let dueList;
+  let reviewForecast;
+  let gradeIntervalText;
   let learningList;
   let markActivity;
   let streakDays;
@@ -30,7 +32,7 @@ describe('srs（间隔重复引擎）', { skip: SKIP }, () => {
     ({ S } = await import('../public/js/state.js'));
     ({ dateKey } = await import('../public/js/core.js'));
     ({
-      BOX_INTERVALS, grade, getCard, isMastered, dueList,
+      BOX_INTERVALS, grade, getCard, isMastered, dueList, reviewForecast, gradeIntervalText,
       learningList, markActivity, streakDays, masteryStats,
     } = await import('../public/js/srs.js'));
   });
@@ -55,7 +57,10 @@ describe('srs（间隔重复引擎）', { skip: SKIP }, () => {
     assert.ok(left > 10 * MIN - 5000 && left <= 10 * MIN + 1000, `due 偏差过大: ${left}ms`);
   });
 
-  test('「模糊」(g=1) → 至少 box1、1 天后到期', () => {
+  test('最高级卡片评为模糊时，预览和实际间隔都回到一天', () => {
+    S.srs.q1 = { box: 4, due: 1, reps: 6, lapses: 0, last: 1 };
+    assert.equal(gradeIntervalText('q1', 2), '21 天后复习');
+    assert.equal(gradeIntervalText('q1', 1), '1 天后复习');
     const c = grade('q1', 1);
     assert.equal(c.box, 1);
     const left = c.due - Date.now();
@@ -81,17 +86,28 @@ describe('srs（间隔重复引擎）', { skip: SKIP }, () => {
     assert.equal(isMastered('q404'), false); // 没答过的题
   });
 
-  test('dueList 只列 box<4 且已到期且题库中存在的卡', () => {
+  test('所有等级的有效卡片到期后都进入复习队列', () => {
     S.questions = [{ id: 'q1' }, { id: 'q2' }, { id: 'q3' }];
     const now = Date.now();
     S.srs = {
       q1: { box: 1, due: now - 1000, reps: 1, lapses: 0, last: now },   // 到期 → 收
-      q2: { box: 4, due: now - 9999, reps: 5, lapses: 0, last: now },   // box4 → 不收
+      q2: { box: 4, due: now - 9999, reps: 5, lapses: 0, last: now },
       q3: { box: 2, due: now + 99999, reps: 2, lapses: 0, last: now },  // 未到期 → 不收
       q9: { box: 0, due: now - 1, reps: 1, lapses: 0, last: now },      // 题库外 → 不收
     };
-    assert.deepEqual(dueList(), ['q1']);
+    assert.deepEqual(dueList(), ['q1', 'q2']);
     assert.deepEqual(learningList(), ['q1', 'q3']); // 0 < box < 3
+  });
+
+  test('第 21 天准时入队，预测图按自然日包含今天稍晚和明早的卡片', () => {
+    const now = new Date(2026, 11, 31, 12);
+    S.questions = ['top', 'evening', 'tomorrow'].map((id) => ({ id }));
+    S.srs.top = { box: 4, due: now.getTime(), last: now.getTime() - 21 * DAY, reps: 4 };
+    S.srs.evening = { box: 4, due: new Date(2026, 11, 31, 20).getTime() };
+    S.srs.tomorrow = { box: 1, due: new Date(2027, 0, 1, 8).getTime() };
+    assert.deepEqual(dueList(now.getTime() - 1), []);
+    assert.deepEqual(dueList(now.getTime()), ['top']);
+    assert.deepEqual(reviewForecast(now), { buckets: [2, 1, 0, 0, 0, 0, 0], overdue: 1 });
   });
 
   test('markActivity 累计当天次数；streakDays 连续天数从昨天/今天起算', () => {
@@ -119,6 +135,7 @@ describe('srs（间隔重复引擎）', { skip: SKIP }, () => {
     S.questions = [{ id: 'q1' }, { id: 'q2' }, { id: 'q3' }];
     grade('q1', 2); grade('q1', 2); grade('q1', 2); // q1 掌握
     grade('q2', 2);                                  // q2 box1 未掌握
+    S.srs.q3 = { box: 0, due: Date.now(), reps: 0, lapses: 0, last: 0 }; // 报告制卡后待首次练习
     const ms = masteryStats();
     assert.equal(ms.total, 3);
     assert.equal(ms.mastered, 1);

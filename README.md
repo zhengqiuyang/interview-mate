@@ -89,6 +89,12 @@ node server.js
 
 ## 🚀 快速开始
 
+### 为一场具体面试做准备
+
+1. 在「岗位雷达」选择简历，查看岗位卡片的技能匹配依据，再点「记为已投递」。手动创建的投递也可以补充岗位描述和简历。
+2. 从投递记录打开「为这个岗位模拟面试」，检查本场使用的公司、岗位、轮次和简历，然后开始练习。刷新后可以继续上次面试；报告生成中断时，点「重试报告」即可沿用已提交的回答。
+3. 在报告中勾选要复习的卡片。它们会出现在「复习中心」，对应投递的详情也能重新打开本场报告。本地 `?demo=1` 提供独立的示例数据，可以直接体验这条流程。
+
 ### 方式一：在线演示（零安装）
 
 直接打开 **[https://zhengqiuyang.github.io/interview-mate/?demo=1](https://zhengqiuyang.github.io/interview-mate/?demo=1)**（或本地启动后访问 `http://127.0.0.1:3000/?demo=1`）。
@@ -159,7 +165,7 @@ INTERVIEW_MATE_JOB_REFRESH_MIN=30            # 岗位雷达自动抓取间隔（
 ### 自动化测试与 CI 门禁
 
 ```bash
-npm test              # 运行 80 项 node:test 行为测试（Code Lab / 磁盘同步 / SRS / 游戏化 / 岗位 / 真实 Server & 流式代理 / Ollama 免 Key / Quota / Markdown 导入 / Demo 适配层）
+npm test              # 行为测试，包含数据隔离、面试恢复、定向练习、岗位匹配与复习调度
 npm run lint          # ESLint 9 静态检查
 npm run sync-version  # 校验 package.json ↔ sw.js / index.html 版本号单一来源
 ```

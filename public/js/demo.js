@@ -9,14 +9,8 @@
 
 const BANNER_ID = 'im-demo-banner';
 const DEMO_MODEL = 'interview-mate-demo';
-
-export function isDemoMode() {
-  if (typeof location === 'undefined') return false;
-  const v = new URLSearchParams(location.search).get('demo');
-  if (v === '0' || v === 'false') return false;
-  if (v === '1' || v === 'true') return true;
-  return typeof location.hostname === 'string' && /\.github\.io$/i.test(location.hostname);
-}
+import { isDemoMode, readRaw, resetDemoStorage, writeRaw } from './storage.js';
+export { isDemoMode };
 
 /* ---------------- 演示数据（岗位雷达 / 订阅源） ---------------- */
 
@@ -76,6 +70,12 @@ const MOCK_REPORT = [
   '## 待改进',
   '- 回答偏长，先给结论再展开会更有说服力；',
   '- 被追问「为什么不用 X」时缺少量化对比。',
+  '',
+  '## 复习卡片',
+  '- 问：被问到为什么选择当前方案时，你会用哪些指标与备选方案比较？',
+  '  答：先说明约束，再对比同一负载下的延迟、资源成本和失败率，最后说明取舍。',
+  '- 问：如何在一分钟内讲清你对项目的贡献？',
+  '  答：先说结果，再交代自己的关键决策和一项可验证的影响。',
   '',
   '> 这是演示模式的示例报告，真实报告由你配置的模型生成。',
 ].join('\n');
@@ -196,6 +196,12 @@ function answerFor(mode, body) {
   if (mode === 'mock') {
     const msgs = (body && body.messages) || [];
     const asked = msgs.filter((m) => m.role === 'user').length - 1;
+    const target = body?.mockConfig?.applicationTarget;
+    if (!msgs.some((m) => m.role === 'assistant') && target?.position) {
+      return `今天模拟的是${target.company || ''}的${target.position}${target.stage ? '（' + target.stage + '）' : ''}。` +
+        (target.jdText ? `岗位要求中提到「${target.jdText.slice(0, 65)}」。` : '') +
+        '请选一个最能体现你胜任这份工作的项目，说明你负责的部分与结果。';
+    }
     const hasResume = Boolean(body && body.mockConfig && body.mockConfig.resumeSummary);
     return pickMockLine(asked, hasResume);
   }
@@ -406,9 +412,9 @@ function dayKeyOffset(offsetDays) {
 export function seedDemoData(stateObj = null) {
   if (typeof localStorage === 'undefined') return false;
   if (
-    localStorage.getItem('im_demo_seeded')
-    || localStorage.getItem('im_srs')
-    || localStorage.getItem('im_sessions')
+    !isDemoMode() || readRaw('im_demo_seeded')
+    || readRaw('im_srs')
+    || readRaw('im_sessions')
   ) {
     return false;
   }
@@ -537,6 +543,7 @@ export function seedDemoData(stateObj = null) {
   const apps = [
     {
       id: 'app-demo-1', company: '云雀科技', position: '高级后端工程师（交易链路）',
+      jdText: '负责订单交易链路与支付服务的可靠性，熟悉高并发系统设计、消息幂等和链路监控。',
       channel: '内推', salary: '38-55K·16薪', date: now - 6 * DAY,
       interviewDate: dayKeyOffset(3), resumeId: 'rs-demo-1', jdUrl: '',
       note: '一面重点追问订单幂等与补偿对账，二面在三天后', status: 'interview2',
@@ -630,7 +637,7 @@ export function seedDemoData(stateObj = null) {
     im_demo_seeded: '1',
   };
   for (const [k, v] of Object.entries(entries)) {
-    try { localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v)); } catch (_) { /* ignore */ }
+    try { writeRaw(k, typeof v === 'string' ? v : JSON.stringify(v)); } catch (_) { /* in-memory demo */ }
   }
   if (stateObj) {
     stateObj.srs = srs;
@@ -663,9 +670,7 @@ export function showBanner() {
     const reset = document.getElementById('demo-reset');
     if (reset) {
       reset.addEventListener('click', () => {
-        for (const k of Object.keys(localStorage)) {
-          if (k.startsWith('im_')) localStorage.removeItem(k);
-        }
+        resetDemoStorage();
         location.reload();
       });
     }

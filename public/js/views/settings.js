@@ -1,6 +1,6 @@
 /* 设置：模型 / 外观 / 数据管理 / 自定义题库 */
 import { $, $$, esc, icon, toast, openModal, confirmModal, downloadFile, applyTheme } from '../core.js';
-import { S, persist, remergeBank, BACKUP_KEYS, syncMeta, pushDiskSync, pullDiskSync } from '../state.js';
+import { S, persist, remergeBank, syncMeta, pushDiskSync, pullDiskSync, exportBackup, importBackup, clearSavedData } from '../state.js';
 import { isDemoMode } from '../demo.js';
 import { streamChat, checkHealth, hasKey } from '../api.js';
 import { normalizeGithubUrl, parseMarkdownQuestions } from '../md-import.js';
@@ -15,8 +15,6 @@ const CUSTOM_TEMPLATE = `[
     "tags": ["高频", "手写"]
   }
 ]`;
-
-const DATA_KEYS = BACKUP_KEYS;
 
 export function init() {
   /* ---- 模型 ---- */
@@ -163,13 +161,15 @@ export function init() {
     if (isDemoMode()) { toast('演示模式不可覆盖本地演示档案', 'err'); return; }
     try {
       const pre = await fetch('/api/sync/state').then((x) => x.json());
-      if (!pre.exists) { toast('本机尚无已保存的磁盘存档', 'err'); return; }
+      if (!pre.exists && !pre.revision) { toast('本机尚无已保存的磁盘存档', 'err'); return; }
       const timeStr = pre.updatedAt ? new Date(pre.updatedAt).toLocaleString('zh-CN') : '未知时间';
       if (!(await confirmModal(`发现本机存档（更新时间 ${timeStr}），恢复将覆盖当前浏览器数据，确定吗？`, { danger: true }))) return;
       const r = await pullDiskSync();
-      if (r.restored) {
+      if (r.saved) {
         toast(`已恢复 ${r.restored} 项数据，即将刷新`, 'ok');
-        setTimeout(() => location.reload(), 700);
+        location.reload();
+      } else {
+        toast('本次会话已恢复。浏览器空间不足，可先导出备份再清理空间。', 'err');
       }
     } catch (e) {
       toast('恢复失败：' + e.message, 'err');
@@ -177,10 +177,7 @@ export function init() {
   });
 
   $('#btn-export-data').onclick = () => {
-    const backup = { app: 'interview-mate', version: 2, exportedAt: new Date().toISOString(), data: {} };
-    for (const k of DATA_KEYS) {
-      try { backup.data[k] = JSON.parse(localStorage.getItem(k)); } catch (_) { /* skip */ }
-    }
+    const backup = exportBackup();
     downloadFile(`interview-mate-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(backup, null, 2), 'application/json');
     toast('备份已下载', 'ok');
   };
@@ -195,11 +192,9 @@ export function init() {
         const j = JSON.parse(reader.result);
         if (j.app !== 'interview-mate' || !j.data) throw new Error('不是 InterviewMate 的备份文件');
         if (!(await confirmModal(`将导入 ${Object.keys(j.data).length} 项数据并覆盖当前数据，确定吗？`, { danger: true }))) return;
-        for (const [k, v] of Object.entries(j.data)) {
-          if (DATA_KEYS.includes(k) && v != null) localStorage.setItem(k, JSON.stringify(v));
-        }
-        toast('导入成功，即将刷新页面', 'ok');
-        setTimeout(() => location.reload(), 800);
+        const result = await importBackup(j);
+        if (result.saved) location.reload();
+        else toast('已导入到本次会话。浏览器空间不足，请导出备份再清理空间。', 'err');
       } catch (err) {
         toast('导入失败：' + err.message, 'err');
       }
@@ -209,17 +204,15 @@ export function init() {
   });
 
   $('#btn-clear-practice').onclick = async () => {
-    if (!(await confirmModal('将清空复习进度、笔记、收藏、打卡与面试记录（保留模型配置与自定义题库），确定吗？'))) return;
-    for (const k of ['im_srs', 'im_notes', 'im_bank_favs', 'im_activity', 'im_daily', 'im_sessions']) localStorage.removeItem(k);
-    toast('练习数据已清空，即将刷新', 'ok');
-    setTimeout(() => location.reload(), 800);
+    const scope = isDemoMode() ? '演示档案' : '浏览器和本机存档';
+    if (!(await confirmModal(`将清空${scope}中的复习进度、笔记、收藏、打卡、面试记录与进行中的模拟面试。简历和自定义题库会保留。确定吗？`))) return;
+    await clearAndReload('practice');
   };
 
   $('#btn-clear-all').onclick = async () => {
-    if (!(await confirmModal('将清空全部本地数据（包括 API Key 与自定义题库），确定吗？'))) return;
-    localStorage.clear();
-    toast('已清空，即将刷新', 'ok');
-    setTimeout(() => location.reload(), 800);
+    const scope = isDemoMode() ? '本浏览器的演示档案' : '此浏览器及本机 user-state.json 的学习数据与设置';
+    if (!(await confirmModal(`将清空${scope}（含 API Key、自定义题库、简历记录）。上传的简历原件、录音和岗位订阅仍在本机。确定吗？`))) return;
+    await clearAndReload('all');
   };
 
   /* ---- 自定义题库 ---- */
@@ -248,6 +241,15 @@ export function onShow() {
   });
 }
 
+async function clearAndReload(scope) {
+  try {
+    await clearSavedData(scope);
+    location.reload();
+  } catch (err) {
+    toast('清空失败：' + err.message, 'err');
+  }
+}
+
 function renderSyncStatus() {
   const el = $('#sync-status');
   if (!el) return;
@@ -257,6 +259,8 @@ function renderSyncStatus() {
   }
   if (syncMeta.status === 'error') {
     el.textContent = `⚠️ 本机同步异常：${syncMeta.lastError}`;
+  } else if (syncMeta.status === 'pending' || syncMeta.status === 'saving') {
+    el.textContent = '修改待保存到本机磁盘…';
   } else if (syncMeta.updatedAt) {
     el.textContent = `✓ 本机已连接（上次同步：${new Date(syncMeta.updatedAt).toLocaleString('zh-CN')}）`;
   } else {
